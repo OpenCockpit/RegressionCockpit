@@ -10,12 +10,14 @@
 import argparse
 import html
 import os
+import random
 import re
 import shutil
 import sys
 import time
 
 import scenario
+import stress
 from box import Box, BoxError, Logs, findProblems
 from scenario import Growing, Playing, describe, onLiveTV, serviceRef
 from specs import TESTS, SCENARIOS, SAME, OTHER, MAIN, MOVED, BACK, PLAYING, STOPPED, RECORDING, NOT_RECORDING
@@ -45,6 +47,7 @@ class Result:
         self.messages = []
         self.shots = []
         self.log = []
+        self.trail = []     # what a stress test has done, for the report of a failure
 
     def fail(self, message):
         self.status = FAIL
@@ -74,13 +77,15 @@ def positions(state, names):
 
 class Runner:
 
-    def __init__(self, box, logs, folder, settle=SETTLE, step_timeout=STEP_TIMEOUT, out=print):
+    def __init__(self, box, logs, folder, settle=SETTLE, step_timeout=STEP_TIMEOUT, out=print, rounds=stress.ROUNDS, seed=0):
         self.box = box
         self.logs = logs
         self.folder = folder
         self.settle = settle
         self.step_timeout = step_timeout
         self.out = out
+        self.rounds = rounds    # of a stress test
+        self.seed = seed        # ... and what its keys are chosen by
         self.before = None      # the service that played when the test started
 
     def checkIdle(self):
@@ -227,10 +232,26 @@ class Runner:
         if not found:
             raise Abort(f"after the test {scenario.leftBehind(ctx, state)}")
 
+    def stressTest(self, spec, result):
+        """Raises Abort when it leaves the box recording. Nothing is stopped from here."""
+        def pending():
+            return {f"{job.get('plugin')}: {job.get('name')}" for job in self.box.state().get("jobs", [])}
+
+        before = pending()
+        stress.play(self, spec, result)
+        self.leave()
+        found, state = self.waitFor(lambda s: not s["recordings"], self.step_timeout)
+        if not found:
+            names = ", ".join(r["name"] for r in state["recordings"])
+            raise Abort(f"the box is recording after the test ({names}): stop it on the box")
+        left = pending() - before
+        if left:
+            result.messages.append("note: jobs are pending that were not there before: " + ", ".join(sorted(left)))
+
     def checkReady(self, spec):
         """Raises Abort when the box must not run this test now."""
         self.checkIdle()
-        if "story" in spec:
+        if "story" in spec or "stress" in spec:
             reason = scenario.notReady(self.box.state())
             if reason:
                 raise Abort(reason)
@@ -273,6 +294,8 @@ class Runner:
         try:
             if "story" in spec:
                 self.story(spec, result)
+            elif "stress" in spec:
+                self.stressTest(spec, result)
             else:
                 self.steps(spec, result)
                 self.leave()
@@ -296,6 +319,8 @@ class Runner:
         if errors:
             result.messages.append(f"{len(errors)} error message(s) in the log (not counted as a failure)")
             result.log += errors
+        if result.trail and result.status == FAIL:
+            result.log = ["the last actions:"] + result.trail[-stress.TRAIL:] + [""] + result.log
         if abort:
             raise abort
 
@@ -411,13 +436,17 @@ def chooseTests(ask=input, out=print):
     out(" 0  all")
     for number, spec in enumerate(specs, 1):
         out(f"{number:2}  {spec['plugin']}" + ("   (scenario)" if "story" in spec else ""))
+    out(" s  stress: tries to make plugins and enigma2 fail (not part of all)")
     while True:
         answer = ask("Select by number or name (nothing: leave): ").strip().lower()
         if not answer:
             return None
         if answer in {"0", "all"}:
             return specs
+        if answer in {"s", "stress"}:
+            return stress.STRESS
         found = [spec for number, spec in enumerate(specs, 1) if answer in (str(number), spec["plugin"].lower())]
+        found = found or [spec for spec in stress.STRESS if answer == spec["plugin"].lower()]
         if found:
             return found
         out(f"there is no test {answer}")
@@ -432,24 +461,31 @@ def main(argv=None):
     parser.add_argument("--only", nargs="+", metavar="NAME", help="run only these tests (plugins) or scenarios")
     parser.add_argument("--scenarios", action="store_true",
                         help="run the scenarios instead of the smoke tests: they record, and take longer")
+    parser.add_argument("--stress", action="store_true",
+                        help="run the stress tests instead: random keys, closing while loading, zapping")
+    parser.add_argument("--rounds", type=int, default=stress.ROUNDS, help="rounds of each stress test")
+    parser.add_argument("--seed", type=int, help="the keys of an earlier stress run again")
     parser.add_argument("--reports", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports"))
     parser.add_argument("--menu", action="store_true", help="choose the test in a menu, by number or name, or all")
     parser.add_argument("--list", action="store_true", help="show the tests and leave")
     parser.add_argument("--check", action="store_true", help="only look whether the box is ready, press nothing")
     parser.add_argument("--yes", action="store_true", help="do not ask before the first key is pressed")
     args = parser.parse_args(argv)
-    if args.menu and (args.only or args.scenarios or args.list or args.check):
-        parser.error("--menu goes without --only, --scenarios, --list and --check")
+    if args.menu and (args.only or args.scenarios or args.stress or args.list or args.check):
+        parser.error("--menu goes without --only, --scenarios, --stress, --list and --check")
 
-    tests = SCENARIOS if args.scenarios else TESTS
+    everything = TESTS + SCENARIOS + stress.STRESS
+    tests = stress.STRESS if args.stress else SCENARIOS if args.scenarios else TESTS
     if args.only:
-        unknown = set(args.only) - {t["plugin"] for t in TESTS + SCENARIOS}
+        unknown = set(args.only) - {t["plugin"] for t in everything}
         if unknown:
             parser.error("no test for: " + ", ".join(sorted(unknown)))
-        tests = [t for t in TESTS + SCENARIOS if t["plugin"] in args.only]
+        tests = [t for t in everything if t["plugin"] in args.only]
     if args.list:
-        for spec in tests if args.scenarios or args.only else TESTS + SCENARIOS:
-            if "story" in spec:
+        for spec in tests if args.scenarios or args.stress or args.only else everything:
+            if "stress" in spec:
+                print(f"{spec['plugin']:22} stress test")
+            elif "story" in spec:
                 print(f"{spec['plugin']:22} scenario of regression/{spec['definition']}")
                 print("".join(f"{'':23}{number}. {line}\n" for number, (line, _actions) in enumerate(spec["story"], 1)), end="")
             else:
@@ -474,13 +510,19 @@ def main(argv=None):
     if not args.yes:
         records = " A scenario records or downloads on it and removes that again." if any("story" in t for t in tests) else ""
         # a program for the terminal: asking there is what is wanted
+        if any("stress" in t for t in tests):
+            records += " A stress test presses random keys and tries to crash enigma2."
         answer = input(f"The tests take over the screen of {args.host} and press keys on it.{records} Start? [y/N] ")  # pylint: disable=bad-builtin
         if answer.strip().lower() not in ("y", "yes"):
             return 2
     folder = os.path.join(args.reports, RUNNING)
     shutil.rmtree(folder, ignore_errors=True)       # of a run that was killed
     os.makedirs(folder)
-    results, aborted = Runner(Box(args.host, args.user, args.password), logs, folder).runAll(tests)
+    seed = random.randrange(100000) if args.seed is None else args.seed
+    if any("stress" in t for t in tests):
+        print(f"stress seed {seed}, {args.rounds} rounds")
+    runner = Runner(Box(args.host, args.user, args.password), logs, folder, rounds=args.rounds, seed=seed)
+    results, aborted = runner.runAll(tests)
     written = saveResults(results, aborted, args.host, tests, folder, args.reports)
     if aborted:
         print(f"ABORTED: {aborted}")

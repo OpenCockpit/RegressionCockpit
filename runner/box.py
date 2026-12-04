@@ -81,9 +81,10 @@ class Box:
     def open(self, plugin):
         self.json("regression/open", plugin=plugin)
 
-    def services(self, bouquet):
-        """The references of the services of a bouquet, in its order."""
-        return [service["servicereference"] for service in self.json("api/getservices", sRef=bouquet).get("services", [])]
+    def services(self, bouquet=None):
+        """The references of the services of a bouquet, in its order; without one, those of the bouquets."""
+        answer = self.json("api/getservices", **({"sRef": bouquet} if bouquet else {}))
+        return [service["servicereference"] for service in answer.get("services", [])]
 
     def zap(self, reference):
         answer = self.json("api/zap", sRef=reference)

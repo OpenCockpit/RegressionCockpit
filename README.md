@@ -78,6 +78,30 @@ channel: the runner says so and aborts.
 `RakutenTVPlayback` and `SamsungTVPlayback` are the channel part of that: they zap to the first channel of the bouquet for
 Germany, check that it plays and go back in the same way. They leave that channel in the zap history.
 
+## Stress tests
+
+They try to make a plugin or enigma2 fail, and expect nothing of a screen: a test fails on a traceback in the log, a crash
+log, a restart of enigma2, a box that does not answer, or no way back to live TV. They are not part of "all": run them with
+`--stress`, or `s` in the menu of `run.cmd`. With the 10 rounds of each, count on half an hour for all.
+
+| Test | What it does, round by round |
+|---|---|
+| `<plugin>Stress`, one for every plugin with a smoke test | In turn: closes the plugin while it still loads; a storm of keys in quick succession; a walk through its screens |
+| `ZappingStress` | Zaps at an uneven pace through the channels of all bouquets, the internet ones too, and with the channel keys |
+| `TimeshiftStress` | Pauses live TV, plays and pauses in quick succession, leaves again |
+
+Nothing is to be deleted, saved or confirmed: never the colour keys, number keys, REC or STOP; OK only on the main screen of
+a plugin where it opens or plays (not in MediathekCockpit, which downloads over the file of the movie and removes it), never
+on a menu or a question over it; LEFT and RIGHT not on setup screens. What it does leave: resume points of movies that were
+played, entries in the zap history, selections elsewhere.
+
+The report of a failure lists the last actions with their times, to be compared with the debug log. The run prints its seed:
+`--seed N` presses the same keys again (the box does not answer at the same pace every time, so a failure may need more than
+one go). `--rounds N` makes a run longer or shorter. A crash ends the run; go on with `--only` and the tests left.
+
+    python regression.py --host BOX --logs LOGFOLDER --stress
+    python regression.py --host BOX --logs LOGFOLDER --only MovieCockpitStress --rounds 30 --seed 1234
+
 ## Before a run
 
 - Use a test box. The tests take over the screen.
