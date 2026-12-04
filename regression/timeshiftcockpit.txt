@@ -1,0 +1,19 @@
+start: live tv, no menu active, nothing is recorded, no recording or download job is pending
+press pause: the timeshift player opens
+check that the timeshift is paused
+press play: the timeshift plays
+press menu: the event selection opens
+press ok on the preselected event: back in the timeshift player
+check that the timeshift plays
+press record: the event selection opens
+press ok on the preselected event, and remember its title
+check that the message that the recording has started appears and closes
+press exit: live tv, the channel from before plays
+press menu, select plugins, select jobcockpit: jobcockpit opens
+check that the recording job of the remembered event is pending, and move to it
+make sure that this job is selected, as red acts on the selected one
+press red: the job is no longer pending
+press exit until live tv, then pvr: moviecockpit opens
+check that moviecockpit shows nothing as being recorded (a file left by the job is only noted)
+press exit: live tv
+done: nothing of the test is recorded or pending, the channel from before plays

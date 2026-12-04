@@ -1,0 +1,5 @@
+#!/bin/sh
+
+echo "RegressionCockpit installed successfully."
+echo "Please restart Enigma2 now!"
+exit 0

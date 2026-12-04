@@ -1,0 +1,12 @@
+start: tv playback, no menu open
+press menu
+press bouquet up to go to the channels selection
+select pluto tv cockpit (deutschland)
+select the first channel of the list and press ok
+wait a couple of seconds and then check if iptv channel playback started
+press menu
+press bouquet down to go to the plutotvcockpit plugin and press ok
+select the first vod movie of the list and press ok
+wait a couple of seconds and check if playback started
+press exit to exit player and exit to exit plugin
+done

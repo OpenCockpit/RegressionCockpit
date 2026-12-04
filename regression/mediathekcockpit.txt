@@ -1,0 +1,14 @@
+start: live tv, no menu active, nothing is recorded, no recording or download job is pending
+press menu, select plugins, select mediathekcockpit: mediathekcockpit opens
+check that the movie list is loaded and the first movie is selected
+press ok: the player opens and the movie plays
+press exit: back in mediathekcockpit, the channel from before plays, the download for the playback has ended
+press yellow: the message download added appears and one download job is pending
+press ok on the message, unless it is about to close by itself: back in the movie list
+press exit: mediathekcockpit closes
+press exit until live tv, then menu, plugins, jobcockpit: jobcockpit opens
+check that the download job is still pending, and move to it
+press red on this job: it is no longer pending
+press blue (cleans up the jobs of all plugins): only pending jobs are listed
+press exit until live tv: the channel from before plays
+done: nothing of the test is recorded or pending, the channel from before plays

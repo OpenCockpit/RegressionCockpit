@@ -1,0 +1,12 @@
+start: live tv, no menu active, nothing is recorded, no recording or download job is pending
+press record, choose add recording (current event): a recording runs and its file grows
+press pvr: moviecockpit opens
+check that the new recording is listed
+move to the new recording
+press ok: the player opens and the recording plays
+press exit: back in moviecockpit
+press red, only with this recording selected and nothing else marked: a question appears
+check that the question names the recording and has yes selected, then press ok
+check that the recording is no longer listed and no longer recorded
+press exit: live tv, the channel from before plays
+done: nothing of the test is recorded or pending, the channel from before plays

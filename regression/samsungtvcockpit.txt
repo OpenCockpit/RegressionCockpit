@@ -1,0 +1,7 @@
+start: tv playback, no menu open
+press menu
+press bouquet up to go to the channels selection
+select samsung tv cockpit (deutschland)
+select the first channel of the list and press ok
+wait a couple of seconds and then check if iptv channel playback started
+done
