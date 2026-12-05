@@ -10,20 +10,28 @@ import glob
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
 
 # Linux input codes, as the remote control sends them
+# the codes the remote control of a dm920 sends; PLAY and PAUSE are its one play/pause button, which toggles
 KEYS = {
     "UP": 103, "DOWN": 108, "LEFT": 105, "RIGHT": 106, "OK": 352, "EXIT": 174, "MENU": 139, "INFO": 358,
     "RED": 398, "GREEN": 399, "YELLOW": 400, "BLUE": 401, "PLAY": 207, "STOP": 128, "TEXT": 388, "REC": 167,
-    "CHANNELUP": 402, "CHANNELDOWN": 403, "PAUSE": 119, "PVR": 366,
+    "CHANNELUP": 402, "CHANNELDOWN": 403, "PAUSE": 207, "PVR": 393,
     "HOME": 102,        # the top of a list
     "PREVIOUS": 412,    # on live TV: back in the zap history
     "1": 2, "2": 3, "3": 4, "4": 5, "5": 6, "6": 7, "7": 8, "8": 9, "9": 10, "0": 11,
 }
+
+
+# what enigma2 makes of a code of the input device (KEY_PLAY to KEY_PLAYPAUSE). The web interface gets past that.
+WEB_CODES = {207: 164}
+
+KEY_GAP = 0.05      # seconds after a key is let go, before the next thing is asked of the box
 
 
 class BoxError(Exception):
@@ -32,13 +40,16 @@ class BoxError(Exception):
 
 class Box:
 
-    def __init__(self, host, user=None, password=None, timeout=15):
+    def __init__(self, host, user=None, password=None, timeout=15, webkeys=False):
         self.base = host if "://" in host else f"http://{host}"
         self.headers = {}
         if user:
             token = base64.b64encode(f"{user}:{password or ''}".encode()).decode()
             self.headers["Authorization"] = f"Basic {token}"
         self.timeout = timeout
+        self.webkeys = webkeys      # True: press every key through the web interface
+        self.oldHelper = False      # the helper cannot press keys
+        self.viaWeb = {}            # {key: why} of those that went through the web interface though they should not have
 
     def get(self, path, **params):
         url = f"{self.base}/{path}"
@@ -64,10 +75,35 @@ class Box:
         except ValueError as e:
             raise BoxError(f"{path}: the answer is not JSON") from e
 
-    def key(self, name):
-        answer = self.json("api/remotecontrol", command=KEYS[name])
+    def key(self, name, long=False):
+        """Presses a key as the remote control does: the helper writes it into the input device of that. Through the web
+        interface where that cannot be, and viaWeb says why."""
+        if not self.webkeys and not self.oldHelper:
+            try:
+                answer = self.json("regression/key", code=KEYS[name], **({"long": 1} if long else {}))
+                time.sleep(answer["hold"] + KEY_GAP if answer["hold"] else 0)
+                return
+            except BoxError as e:
+                if "HTTP 404" in str(e):
+                    self.oldHelper = True
+                elif "HTTP 409" in str(e):
+                    self.viaWeb[name] = str(e).rsplit("HTTP 409: ", maxsplit=1)[-1]
+                else:
+                    raise
+        if self.oldHelper:
+            self.viaWeb[name] = "the helper plugin on the box is too old to press it"
+        params = {"command": WEB_CODES.get(KEYS[name], KEYS[name]), "rcu": "advanced"}     # under the name of the remote control of the box
+        if long:
+            params["type"] = "long"
+        answer = self.json("api/remotecontrol", **params)
         if not answer.get("result", False):
             raise BoxError(f"key {name}: {answer.get('message', 'refused')}")
+
+    def remote(self, names):
+        """{"name": the input device keys are pressed on, "missing": those of the keys *names* it does not have}."""
+        answer = self.json("regression/remote", codes=",".join(str(KEYS[name]) for name in names))
+        answer["missing"] = [name for name in names if KEYS[name] in answer["missing"]]
+        return answer
 
     def status(self):
         return self.json("api/statusinfo")
@@ -77,6 +113,10 @@ class Box:
 
     def plugins(self):
         return self.json("regression/plugins")["plugins"]
+
+    def files(self):
+        """What enigma2 has open, see openFiles in the helper."""
+        return self.json("regression/files")
 
     def open(self, plugin):
         self.json("regression/open", plugin=plugin)
@@ -129,6 +169,7 @@ class Logs:
 
 TRACEBACK_LINES = 40
 PLUGIN_ERROR = re.compile(r"\b[A-Z]{2,5}: ERROR: ")      # the loggers of the Cockpit plugins
+OUT_OF_FILES = "Too many open files"     # enigma2 or a library of it could not get another one: it may go on, or crash
 
 
 def findProblems(lines):

@@ -7,7 +7,7 @@ looks at what the box does.
 
 | Folder | Runs on | What it is |
 |---|---|---|
-| `src` | the box | The helper plugin. It has no screen: it adds `/regression/state`, `/regression/plugins` and `/regression/open` to the web interface (OpenWebif), with the same port and login |
+| `src` | the box | The helper plugin. It has no screen: it adds `/regression/state`, `/regression/plugins`, `/regression/files`, `/regression/open`, `/regression/key` and `/regression/remote` to the web interface (OpenWebif), with the same port and login |
 | `runner` | the PC | The test runner (plain Python 3, no packages) |
 | `regression` | - | The definitions of the scenarios, in plain words, one step a line |
 | `test` | the PC | Tests of the two parts above, without a box: `python test_probe.py`, `python test_runner.py` |
@@ -25,8 +25,34 @@ For every plugin with a screen of its own (`runner/specs.py`):
 A test can also check playback (another service plays and its position advances; later the one from before plays again)
 and recording (a timer records and its file grows; later nothing is recorded). The smoke tests do neither.
 
-It **fails** when a screen does not appear or does not close, a list is empty, the selection does not move, when the debug log has a Python traceback, or when there is a
-new crash log. Error messages of the plugins' loggers are listed but do not fail a test.
+It **fails** when a screen does not appear or does not close, a list is empty, the selection does not move, when the debug log has a Python traceback or says
+"Too many open files", or when there is a new crash log. Error messages of the plugins' loggers are listed but do not fail a test.
+
+## Keys
+
+The helper writes the keys into the Linux input device of the remote control, so that enigma2 reads them as it reads those
+of the remote: under the same name, through the same handling, held for 0.15 s, and a long press with its repeats. A
+process of its own does that (`src/keysender.py`), so that a key is let go in time also while enigma2 is busy or when it
+crashes.
+
+A key the input device does not have, and every key with a helper that is too old for this, goes through the web interface
+instead, and the result of the test names it. That is not the same: the web interface hands press and release to enigma2 in
+one go. `--webkeys` presses all keys that way, to compare. `--check` names the device and the keys it does not have.
+
+The key codes (`KEYS` in `runner/box.py`) are those the remote of a dm920 sends. Its play/pause button is one key that
+toggles, so `PLAY` and `PAUSE` press the same. It has no `HOME`: that one always goes through the web interface.
+
+## Open files
+
+Every result says how many files enigma2 had open before the test and after it, the limit, and what there is more of
+afterwards; the report lists them by kind. A kind is `socket`, `pipe`, a device, `anon_inode:...` or `dmabuf` (graphics
+memory is among those), and for a file the folder it is in. The stress tests also count while they run and put the number
+into the list of their last actions, so that a crash for want of them shows how it came to it. A number that is higher
+after a test is not a failure: caches fill the first time. It points to a leak when it keeps rising over runs of the same
+test. This needs the helper plugin of this version on the box; with an older one nothing is counted.
+
+A line "Too many open files" in the debug log fails the test it appears in, also when enigma2 survives it. The test is not
+necessarily the cause: what has been open before counts as well.
 
 ## Scenarios
 
@@ -81,7 +107,7 @@ Germany, check that it plays and go back in the same way. They leave that channe
 ## Stress tests
 
 They try to make a plugin or enigma2 fail, and expect nothing of a screen: a test fails on a traceback in the log, a crash
-log, a restart of enigma2, a box that does not answer, or no way back to live TV. They are not part of "all": run them with
+log, a restart of enigma2, no open files left, a box that does not answer, or no way back to live TV. They are not part of "all": run them with
 `--stress`, or `s` in the menu of `run.cmd`. With the 10 rounds of each, count on half an hour for all.
 
 | Test | What it does, round by round |

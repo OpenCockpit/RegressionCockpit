@@ -432,6 +432,13 @@ def sameService(played, reference):
     return bool(played and reference) and played.split(":")[:10] == reference.split(":")[:10]
 
 
+def zapBack(box, played):
+    """Zaps through the web interface to what has been played. A service of an internet plugin is played with the address it
+    resolves to: no bouquet has that, and the web interface cannot zap to it. So the entry of the bouquet is looked up."""
+    references = [ref for bouquet in box.services() for ref in box.services(bouquet)]
+    box.zap(played if played in references else next((ref for ref in references if sameService(played, ref)), played))
+
+
 def cockpitList(button, titles):
     """The key that gives the cursor to a list of the cockpit menu, whose title then says so."""
     def action(ctx):
@@ -533,7 +540,7 @@ def restoreService():
         found, _state = ctx.runner.waitFor(back, ctx.runner.step_timeout)
         if not found:
             ctx.runner.leave()
-            ctx.runner.box.zap(ctx.before)
+            zapBack(ctx.runner.box, ctx.before)
             ctx.result.messages.append("note: the zap history did not lead back to the channel from before, it was zapped to "
                                        "through the web interface: the channel list may still be on another bouquet")
             ctx.wait(back, "the channel from before the test does not play again")

@@ -18,7 +18,7 @@ import time
 
 import scenario
 import stress
-from box import Box, BoxError, Logs, findProblems
+from box import KEYS, OUT_OF_FILES, Box, BoxError, Logs, findProblems
 from scenario import Growing, Playing, describe, onLiveTV, serviceRef
 from specs import TESTS, SCENARIOS, SAME, OTHER, MAIN, MOVED, BACK, PLAYING, STOPPED, RECORDING, NOT_RECORDING
 
@@ -30,6 +30,7 @@ EXIT_PRESSES = 8        # EXIT presses at most to get back to live TV
 PASS, FAIL, SKIP = "PASS", "FAIL", "SKIP"
 
 RUNNING = "running"     # in the report folder: where a run puts its screenshots until it is finished
+FILE_KINDS = 5          # of the open files of enigma2: so many of those that changed most are named with the result
 
 
 OLD_HELPER = "the helper plugin on the box is too old: copy its new files to the box and restart enigma2"
@@ -75,6 +76,34 @@ def positions(state, names):
     return {name: state["lists"].get(name, {}).get("index") for name in names}
 
 
+def changes(first, last):
+    """[(what, how many more than before)] of two counts of the open files, those that changed most first."""
+    kinds = set(first["kinds"]) | set(last["kinds"])
+    found = [(kind, last["kinds"].get(kind, 0) - first["kinds"].get(kind, 0)) for kind in kinds]
+    return sorted((item for item in found if item[1]), key=lambda item: (-item[1], item[0]))
+
+
+def reportFiles(result, samples, to_the_end):
+    """Adds to the result of a test what enigma2 had open before it, at the most and at its end. to_the_end: False when the
+    last count is from before the end of the test."""
+    if not samples:
+        return
+    first, last = samples[0], samples[-1]
+    most = max(sample["count"] for sample in samples)
+    text = f"open files of enigma2: {first['count']} before, {last['count']} {'after' if to_the_end else 'when last counted'}"
+    if most > max(first["count"], last["count"]):
+        text += f", {most} at most"
+    if last.get("limit"):
+        text += f", limit {last['limit']}"
+    changed = changes(first, last)[:FILE_KINDS]
+    if changed:
+        text += " (" + ", ".join(f"{count:+} {kind}" for kind, count in changed) + ")"
+    result.messages.append(text)
+    kinds = sorted(set(first["kinds"]) | set(last["kinds"]), key=lambda kind: (-last["kinds"].get(kind, 0), kind))
+    result.log += ["", "open files by kind, before and then:"]
+    result.log += [f"{first['kinds'].get(kind, 0):6}{last['kinds'].get(kind, 0):6}  {kind}" for kind in kinds]
+
+
 class Runner:
 
     def __init__(self, box, logs, folder, settle=SETTLE, step_timeout=STEP_TIMEOUT, out=print, rounds=stress.ROUNDS, seed=0):
@@ -87,6 +116,7 @@ class Runner:
         self.rounds = rounds    # of a stress test
         self.seed = seed        # ... and what its keys are chosen by
         self.before = None      # the service that played when the test started
+        self.files = []         # the counts of the open files of enigma2 during the test
 
     def checkIdle(self):
         """The box must not be in use: raises Abort when it records, streams, sleeps or shows something else than live TV."""
@@ -100,6 +130,18 @@ class Runner:
             raise Abort(OLD_HELPER)
         if not onLiveTV(state):
             raise Abort(f"the box does not show live TV but {describe(state)}")
+
+    def countFiles(self):
+        """Counts what enigma2 has open, for the result of the test. None when that cannot be told: the helper is too old,
+        the box does not answer, or enigma2 is not the one the test started with."""
+        try:
+            sample = self.box.files()
+        except BoxError:
+            return None
+        if self.files and sample["pid"] != self.files[0]["pid"]:
+            return None
+        self.files.append(sample)
+        return sample
 
     def waitFor(self, condition, timeout):
         """(True, state) as soon as condition(state) holds, (False, the last state) after timeout seconds."""
@@ -291,6 +333,9 @@ class Runner:
             raise
         mark = self.logs.mark()
         abort = None
+        self.files = []
+        self.countFiles()
+        self.box.viaWeb.clear()
         try:
             if "story" in spec:
                 self.story(spec, result)
@@ -306,6 +351,7 @@ class Runner:
         except Abort as e:
             result.fail(str(e))
             abort = e
+        counted = self.countFiles() is not None
         lines, restarted, crashes = self.logs.since(mark)
         tracebacks, errors = findProblems(lines)
         if crashes:
@@ -316,11 +362,22 @@ class Runner:
         if tracebacks:
             result.fail(f"{len(tracebacks)} traceback(s) in the log")
             result.log += [line for block in tracebacks for line in block + [""]]
+        exhausted = [line for line in lines if OUT_OF_FILES in line]
+        if exhausted:
+            result.fail(f"enigma2 ran out of open files: {len(exhausted)} line(s) with \"{OUT_OF_FILES}\" in the log")
+            result.log += exhausted + [""]
         if errors:
             result.messages.append(f"{len(errors)} error message(s) in the log (not counted as a failure)")
             result.log += errors
         if result.trail and result.status == FAIL:
             result.log = ["the last actions:"] + result.trail[-stress.TRAIL:] + [""] + result.log
+        reportFiles(result, self.files, counted)
+        if self.box.viaWeb:
+            reasons = {}
+            for name, why in self.box.viaWeb.items():
+                reasons.setdefault(why, []).append(name)
+            result.messages.append("keys sent through the web interface, not as the remote control's: "
+                                   + "; ".join(f"{', '.join(sorted(names))} ({why})" for why, names in reasons.items()))
         if abort:
             raise abort
 
@@ -421,6 +478,27 @@ def check(client, tests, out=print):
             out(f"not ready: {OLD_HELPER}")
             return 2
         installed = set(client.plugins())
+        try:
+            files = client.files()
+            out(f"open files of enigma2: {files['count']}, limit {files['limit']}")
+        except BoxError as e:
+            if "HTTP 404" not in str(e):
+                raise
+            out("open files of enigma2: not counted, the helper plugin on the box is too old for that")
+        if client.webkeys:
+            out("keys: through the web interface, as asked for")
+        else:
+            try:
+                remote = client.remote(sorted(KEYS))
+                out(f"keys: pressed on \"{remote['name']}\""
+                    + (f"; through the web interface, as it does not have them: {', '.join(remote['missing'])}" if remote["missing"] else ""))
+            except BoxError as e:
+                if "HTTP 404" in str(e):
+                    out("keys: through the web interface, the helper plugin on the box is too old to press them")
+                elif "HTTP 409" in str(e):
+                    out(f"keys: through the web interface, {str(e).rsplit('HTTP 409: ', maxsplit=1)[-1]}")
+                else:
+                    raise
     except BoxError as e:
         out(f"not ready: {e}")
         return 2
@@ -470,6 +548,8 @@ def main(argv=None):
     parser.add_argument("--list", action="store_true", help="show the tests and leave")
     parser.add_argument("--check", action="store_true", help="only look whether the box is ready, press nothing")
     parser.add_argument("--yes", action="store_true", help="do not ask before the first key is pressed")
+    parser.add_argument("--webkeys", action="store_true",
+                        help="press the keys through the web interface, not on the input device of the remote control")
     args = parser.parse_args(argv)
     if args.menu and (args.only or args.scenarios or args.stress or args.list or args.check):
         parser.error("--menu goes without --only, --scenarios, --stress, --list and --check")
@@ -494,7 +574,7 @@ def main(argv=None):
     if args.check:
         if not args.host:
             parser.error("--host is needed")
-        return check(Box(args.host, args.user, args.password), tests)
+        return check(Box(args.host, args.user, args.password, webkeys=args.webkeys), tests)
     if not args.host or not args.logs:
         parser.error("--host and --logs are needed")
     if not os.path.isdir(args.logs):
@@ -521,7 +601,7 @@ def main(argv=None):
     seed = random.randrange(100000) if args.seed is None else args.seed
     if any("stress" in t for t in tests):
         print(f"stress seed {seed}, {args.rounds} rounds")
-    runner = Runner(Box(args.host, args.user, args.password), logs, folder, rounds=args.rounds, seed=seed)
+    runner = Runner(Box(args.host, args.user, args.password, webkeys=args.webkeys), logs, folder, rounds=args.rounds, seed=seed)
     results, aborted = runner.runAll(tests)
     written = saveResults(results, aborted, args.host, tests, folder, args.reports)
     if aborted:

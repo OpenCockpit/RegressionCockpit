@@ -5,13 +5,20 @@
 #   /regression/state            the screen on top, the screens under it, the texts and the lists of the top screen, what
 #                                the box plays and what it records, the jobs that are pending, the files MovieCockpit lists
 #   /regression/plugins          the plugins of the plugin menu
+#   /regression/files            the files enigma2 has open, counted by what they are
 #   /regression/open?plugin=DIR  opens the plugin of the folder DIR, only over live TV
-# Everything else (keys, screenshots, whether the box is busy) the runner takes from the web interface.
+#   /regression/key?code=N       presses a key as the remote control does, see keysender.py (long=1: a long press)
+#   /regression/remote?codes=N,N the input device the keys go to, and which of those keys it does not have
+# Everything else (screenshots, whether the box is busy) the runner takes from the web interface.
 # The pages are served on the main loop of enigma2, so the session can be used directly.
 
 
 from json import dumps
-from os.path import basename, getsize, normpath
+from os import getpid, listdir, readlink
+from os.path import basename, getsize, join, normpath
+from posixpath import dirname
+from struct import calcsize
+from subprocess import PIPE, Popen
 from traceback import print_exc
 from twisted.internet import reactor
 from twisted.web import resource
@@ -19,6 +26,7 @@ from enigma import iServiceInformation
 import Screens.Standby
 from Components.PluginComponent import plugins
 from Plugins.Plugin import PluginDescriptor
+from . import keysender
 
 
 LIVE_TV = "InfoBar"
@@ -28,6 +36,12 @@ MAX_TEXTS = 60
 MAX_TEXT_LENGTH = 200
 MAX_ENTRY_STRINGS = 12
 PTS_PER_SECOND = 90000
+PROC = "/proc/self"     # of enigma2: the helper runs in it
+# the names of the input devices of a remote control, the one that comes with the box first
+REMOTES = ("dreambox advanced remote control (native)", "dreambox remote control (native)")
+INPUT_DEVICES = "/proc/bus/input/devices"
+WORD_BITS = 8 * calcsize("l")     # of the words the kernel lists the keys of a device in
+PYTHON = "/usr/bin/python3"       # not sys.executable: enigma2 is none
 
 
 def toStr(value):
@@ -205,6 +219,92 @@ def movieFiles(dialog):
     return {"files": paths, "recording": [path for path in paths if path in recording], "selected": selected, "marked": marked}
 
 
+def fileKind(target):
+    """What an open file is, from where its link in /proc leads: "socket", "pipe", a device, "anon_inode:..." (graphics
+    memory is among those), or for a file the folder it is in."""
+    kind, bracket, number = target.partition(":[")
+    if bracket and number.rstrip("]").isdigit():    # socket:[1234], pipe:[1234]
+        return kind
+    if target.startswith("/dmabuf"):
+        return "dmabuf"
+    if target.startswith("/dev/") or not target.startswith("/"):
+        return target
+    deleted = " (deleted)" if target.endswith(" (deleted)") else ""
+    return dirname(target).rstrip("/") + "/*" + deleted
+
+
+def openFileLimit():
+    """How many files enigma2 may have open at the same time, None when the box cannot say."""
+    try:
+        with open(PROC + "/limits", "r", encoding="utf-8") as limits:
+            for line in limits:
+                if line.startswith("Max open files"):
+                    return int(line.split()[3])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def openFiles():
+    """{"pid", "count", "limit", "kinds": {what: how many}} of the files enigma2 has open."""
+    kinds = {}
+    for name in listdir(PROC + "/fd"):
+        try:
+            kind = fileKind(readlink(f"{PROC}/fd/{name}"))
+        except OSError:     # closed in the meantime, as the one the folder has just been read with
+            continue
+        kinds[kind] = kinds.get(kind, 0) + 1
+    return {"result": True, "pid": getpid(), "count": sum(kinds.values()), "limit": openFileLimit(), "kinds": kinds}
+
+
+def inputDevices():
+    """[(name, event node, the keys it has as bits of a number)] of the input devices."""
+    with open(INPUT_DEVICES, "r", encoding="utf-8", errors="replace") as devices:
+        blocks = devices.read().split("\n\n")
+    found = []
+    for block in blocks:
+        name = node = None
+        keys = 0
+        for line in block.splitlines():
+            if line.startswith('N: Name="'):
+                name = line[len('N: Name="'):].rstrip('"')
+            elif line.startswith("H: Handlers="):
+                node = next((handler for handler in line.split("=", 1)[1].split() if handler.startswith("event")), None)
+            elif line.startswith("B: KEY="):
+                for word in line.split("=", 1)[1].split():     # the highest keys first
+                    keys = (keys << WORD_BITS) | int(word, 16)
+        if name and node:
+            found.append((name, node, keys))
+    return found
+
+
+def remoteControl():
+    """(name, device file, keys) of the input device of the remote control, None when there is none."""
+    devices = inputDevices()
+    for wanted in REMOTES:
+        for name, node, keys in devices:
+            if name == wanted:
+                return name, join("/dev/input", node), keys
+    return None
+
+
+class KeySender:
+    """The process that presses the keys (keysender.py), started with the first one and again when it has ended."""
+
+    def __init__(self):
+        self.process = None
+
+    def send(self, device, code, long):
+        if self.process is None or self.process.poll() is not None:
+            # the file this module has been loaded from: also right where only compiled files are installed
+            self.process = Popen([PYTHON, "-u", keysender.__file__], stdin=PIPE, start_new_session=True)     # pylint: disable=consider-using-with  # it stays
+        self.process.stdin.write(f"{device} {code} {int(long)}\n".encode())
+        self.process.stdin.flush()
+
+
+KEY_SENDER = KeySender()
+
+
 class ProbeResource(resource.Resource):
     isLeaf = True
 
@@ -231,6 +331,12 @@ class ProbeResource(resource.Resource):
             return 200, self.state()
         if action == "plugins":
             return 200, {"result": True, "plugins": sorted({pluginDir(p) for p in self.menuPlugins()} - {""})}
+        if action == "files":
+            return 200, openFiles()
+        if action == "remote":
+            return self.remote(args.get("codes", ""))
+        if action == "key":
+            return self.key(args.get("code", ""), args.get("long") == "1")
         if action == "open":
             return self.open(args.get("plugin", ""))
         return 404, {"result": False, "message": f"unknown request: {action}"}
@@ -261,6 +367,25 @@ class ProbeResource(resource.Resource):
             "movies": movieFiles(dialog),
             "standby": Screens.Standby.inStandby is not None,
         }
+
+    def remote(self, codes):
+        remote = remoteControl()
+        if remote is None:
+            return 409, {"result": False, "message": "no input device of a remote control"}
+        name, device, keys = remote
+        missing = [int(code) for code in codes.split(",") if code and not (keys >> int(code)) & 1]
+        return 200, {"result": True, "name": name, "device": device, "missing": missing}
+
+    def key(self, code, long):
+        remote = remoteControl()
+        if remote is None:
+            return 409, {"result": False, "message": "no input device of a remote control"}
+        name, device, keys = remote
+        if not code.isdigit() or not (keys >> int(code)) & 1:     # the kernel drops a key a device does not have
+            return 409, {"result": False, "message": f"{name} has no key {code}"}
+        KEY_SENDER.send(device, int(code), long)
+        # the key is not down yet: the runner waits that long before it goes on
+        return 200, {"result": True, "hold": keysender.LONG_REPEATS * keysender.REPEAT if long else keysender.HOLD}
 
     def menuPlugins(self):
         return plugins.getPlugins(PluginDescriptor.WHERE_PLUGINMENU)

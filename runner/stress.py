@@ -2,8 +2,8 @@
 # License: GNU General Public License v3.0
 #
 # Stress tests: they try to make a plugin or enigma2 fail, with random keys at an uneven pace. They expect nothing of a
-# screen: a test fails on what the runner looks for anyway, a traceback in the log, a crash log, a restart of enigma2, a box
-# that does not answer, or no way back to live TV.
+# screen: a test fails on what the runner looks for anyway, a traceback in the log, a crash log, a restart of enigma2, no
+# open files left, a box that does not answer, or no way back to live TV.
 #
 # What is pressed is limited, so that nothing is deleted, saved or confirmed. Never the colour keys, the number keys, REC or
 # STOP. OK only on the main screen of a plugin where it opens or plays, never on what has been opened over it (a menu, a
@@ -18,7 +18,7 @@ import random
 import time
 
 from box import BoxError
-from scenario import onLiveTV, serviceRef
+from scenario import onLiveTV, sameService, serviceRef, zapBack
 from specs import TESTS
 
 
@@ -73,6 +73,12 @@ class Stress:
         self.box.key(name)
         self.keys += 1
 
+    def countFiles(self):
+        """The open files of enigma2 in the trail: what a test that ends in a crash has seen of them last."""
+        sample = self.runner.countFiles()
+        if sample:
+            self.note(f"open files: {sample['count']}")
+
     def sleep(self, low, high):
         # in the measure of the time a screen gets after a key, which the tests of the runner make short
         time.sleep(self.rng.uniform(low, high) * self.runner.settle)
@@ -81,6 +87,7 @@ class Stress:
         """Back to live TV, and the box still answers."""
         self.runner.leave()
         self.box.state()
+        self.countFiles()
 
     # ---- a plugin
 
@@ -166,8 +173,12 @@ class Stress:
                 else:
                     self.press(self.rng.choice(["CHANNELUP", "CHANNELDOWN"]))
                 self.sleep(0.1, 3)
+                self.countFiles()
             self.back()
-        self.box.zap(before)
+        zapBack(self.box, before)
+        found, _state = self.runner.waitFor(lambda s: sameService(serviceRef(s), before), self.runner.step_timeout)
+        if not found:
+            self.result.messages.append(f"note: the channel from before does not play again: {before}")
 
     def timeshift(self):
         before = serviceRef(self.box.state())
